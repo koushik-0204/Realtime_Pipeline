@@ -1,0 +1,289 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8"/>
+  <meta name="viewport" content="width=device-width, initial-scale=1.0"/>
+  <title>Real-Time Inference Dashboard</title>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/Chart.js/4.4.1/chart.umd.min.js"></script>
+  <style>
+    :root {
+      --bg: #0f1117; --bg2: #1a1d27; --bg3: #232636;
+      --text: #e2e4ed; --muted: #8b8fa8;
+      --accent: #6366f1; --green: #10b981; --red: #ef4444; --amber: #f59e0b;
+      --border: rgba(255,255,255,0.07);
+    }
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body { font-family: 'Inter', system-ui, sans-serif; background: var(--bg); color: var(--text); min-height: 100vh; padding: 24px; }
+    h1 { font-size: 20px; font-weight: 600; margin-bottom: 4px; }
+    .subtitle { font-size: 13px; color: var(--muted); margin-bottom: 24px; }
+    .status-dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; background: var(--green); margin-right: 6px; animation: pulse 2s infinite; }
+    @keyframes pulse { 0%,100%{opacity:1} 50%{opacity:.4} }
+
+    .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(140px, 1fr)); gap: 12px; margin-bottom: 24px; }
+    .card { background: var(--bg2); border: 1px solid var(--border); border-radius: 10px; padding: 16px; }
+    .card .label { font-size: 11px; color: var(--muted); text-transform: uppercase; letter-spacing: .05em; margin-bottom: 6px; }
+    .card .value { font-size: 26px; font-weight: 700; }
+    .card .unit  { font-size: 12px; color: var(--muted); }
+
+    .charts { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; margin-bottom: 24px; }
+    .chart-card { background: var(--bg2); border: 1px solid var(--border); border-radius: 10px; padding: 16px; }
+    .chart-card h2 { font-size: 13px; font-weight: 500; color: var(--muted); margin-bottom: 12px; }
+    canvas { max-height: 200px; }
+
+    table { width: 100%; border-collapse: collapse; font-size: 13px; }
+    th { text-align: left; font-size: 11px; color: var(--muted); text-transform: uppercase; letter-spacing: .05em; padding: 8px 12px; border-bottom: 1px solid var(--border); }
+    td { padding: 8px 12px; border-bottom: 1px solid var(--border); }
+    tr:last-child td { border-bottom: none; }
+    .badge { display: inline-block; padding: 2px 8px; border-radius: 4px; font-size: 11px; font-weight: 600; }
+    .badge.fraud  { background: rgba(239,68,68,.15); color: var(--red); }
+    .badge.legit  { background: rgba(16,185,129,.15); color: var(--green); }
+    .prob-bar { display: flex; align-items: center; gap: 8px; }
+    .prob-fill { height: 6px; border-radius: 3px; transition: width .3s; }
+
+    .controls { display: flex; gap: 12px; margin-bottom: 24px; flex-wrap: wrap; }
+    button { background: var(--bg3); border: 1px solid var(--border); color: var(--text); padding: 8px 16px; border-radius: 8px; cursor: pointer; font-size: 13px; transition: background .2s; }
+    button:hover { background: var(--accent); border-color: var(--accent); }
+    button.active { background: var(--accent); border-color: var(--accent); }
+    input[type=text] { background: var(--bg3); border: 1px solid var(--border); color: var(--text); padding: 8px 12px; border-radius: 8px; font-size: 13px; width: 160px; }
+    input[type=text]::placeholder { color: var(--muted); }
+
+    @media (max-width: 600px) { .charts { grid-template-columns: 1fr; } }
+  </style>
+</head>
+<body>
+  <h1><span class="status-dot"></span>Real-Time Inference Dashboard</h1>
+  <p class="subtitle">Fraud detection pipeline · ONNX + Redis + FastAPI</p>
+
+  <div class="controls">
+    <input type="text" id="user-input" placeholder="user_0001" value="user_0001"/>
+    <button onclick="manualPredict()">Run prediction ↗</button>
+    <button id="auto-btn" onclick="toggleAuto()" class="active">Auto-refresh ON</button>
+    <button onclick="clearHistory()">Clear history</button>
+  </div>
+
+  <div class="grid">
+    <div class="card">
+      <div class="label">Total requests</div>
+      <div class="value" id="total-req">0</div>
+    </div>
+    <div class="card">
+      <div class="label">Fraud detected</div>
+      <div class="value" id="fraud-count" style="color:var(--red)">0</div>
+    </div>
+    <div class="card">
+      <div class="label">P50 latency</div>
+      <div class="value" id="p50">—</div>
+      <div class="unit">ms</div>
+    </div>
+    <div class="card">
+      <div class="label">P95 latency</div>
+      <div class="value" id="p95">—</div>
+      <div class="unit">ms</div>
+    </div>
+    <div class="card">
+      <div class="label">P99 latency</div>
+      <div class="value" id="p99">—</div>
+      <div class="unit">ms</div>
+    </div>
+    <div class="card">
+      <div class="label">Avg latency</div>
+      <div class="value" id="avg-lat">—</div>
+      <div class="unit">ms</div>
+    </div>
+  </div>
+
+  <div class="charts">
+    <div class="chart-card">
+      <h2>Latency over time (ms)</h2>
+      <canvas id="lat-chart"></canvas>
+    </div>
+    <div class="chart-card">
+      <h2>Fraud probability distribution</h2>
+      <canvas id="dist-chart"></canvas>
+    </div>
+  </div>
+
+  <div class="card">
+    <h2 style="font-size:13px;color:var(--muted);margin-bottom:12px">Recent predictions</h2>
+    <table>
+      <thead>
+        <tr>
+          <th>User</th><th>Verdict</th><th>Fraud probability</th><th>Latency</th><th>Time</th>
+        </tr>
+      </thead>
+      <tbody id="pred-table"></tbody>
+    </table>
+  </div>
+
+<script>
+const API = '';  // same origin
+let autoRefresh = true;
+let refreshTimer = null;
+
+// Chart.js defaults
+Chart.defaults.color = '#8b8fa8';
+Chart.defaults.borderColor = 'rgba(255,255,255,0.07)';
+
+const latChart = new Chart(document.getElementById('lat-chart'), {
+  type: 'line',
+  data: {
+    labels: [],
+    datasets: [{
+      label: 'Latency (ms)',
+      data: [],
+      borderColor: '#6366f1',
+      backgroundColor: 'rgba(99,102,241,0.08)',
+      fill: true,
+      tension: 0.4,
+      pointRadius: 0,
+      borderWidth: 2,
+    }]
+  },
+  options: {
+    responsive: true,
+    plugins: { legend: { display: false } },
+    scales: {
+      x: { display: false },
+      y: { beginAtZero: true, suggestedMax: 50, grid: { color: 'rgba(255,255,255,0.05)' } }
+    },
+    animation: { duration: 200 }
+  }
+});
+
+const distChart = new Chart(document.getElementById('dist-chart'), {
+  type: 'bar',
+  data: {
+    labels: ['0-10%', '10-20%', '20-30%', '30-40%', '40-50%', '50-60%', '60-70%', '70-80%', '80-90%', '90-100%'],
+    datasets: [{
+      label: 'Count',
+      data: new Array(10).fill(0),
+      backgroundColor: (ctx) => {
+        const i = ctx.dataIndex;
+        return i < 5 ? 'rgba(16,185,129,0.5)' : 'rgba(239,68,68,0.5)';
+      },
+      borderWidth: 0,
+      borderRadius: 3,
+    }]
+  },
+  options: {
+    responsive: true,
+    plugins: { legend: { display: false } },
+    scales: {
+      x: { grid: { display: false } },
+      y: { beginAtZero: true, grid: { color: 'rgba(255,255,255,0.05)' } }
+    },
+    animation: { duration: 200 }
+  }
+});
+
+let allPredictions = [];
+
+async function fetchMetrics() {
+  try {
+    const res = await fetch(`${API}/metrics`);
+    if (!res.ok) return;
+    const data = await res.json();
+
+    // Update stat cards
+    document.getElementById('total-req').textContent = data.total_requests || 0;
+    document.getElementById('fraud-count').textContent = data.fraud_count || 0;
+    if (data.latency && data.latency.p50 !== undefined) {
+      document.getElementById('p50').textContent = data.latency.p50;
+      document.getElementById('p95').textContent = data.latency.p95;
+      document.getElementById('p99').textContent = data.latency.p99;
+      document.getElementById('avg-lat').textContent = data.latency.avg;
+
+      // Update latency chart
+      const recent = data.latency.recent || [];
+      latChart.data.labels = recent.map((_, i) => i);
+      latChart.data.datasets[0].data = recent;
+      latChart.update('none');
+    }
+
+    // Accumulate predictions
+    if (data.predictions && data.predictions.length > 0) {
+      allPredictions = [...allPredictions, ...data.predictions].slice(-200);
+      updatePredTable(data.predictions.slice(-10).reverse());
+      updateDistChart();
+    }
+  } catch (e) {
+    console.log('API not reachable — run uvicorn inference.api:app', e);
+  }
+}
+
+function updateDistChart() {
+  const buckets = new Array(10).fill(0);
+  allPredictions.forEach(p => {
+    const idx = Math.min(Math.floor(p.fraud_probability * 10), 9);
+    buckets[idx]++;
+  });
+  distChart.data.datasets[0].data = buckets;
+  distChart.update('none');
+}
+
+function updatePredTable(preds) {
+  const tbody = document.getElementById('pred-table');
+  tbody.innerHTML = preds.map(p => {
+    const isFraud = p.prediction === 1;
+    const pct = Math.round(p.fraud_probability * 100);
+    const barColor = isFraud ? 'var(--red)' : 'var(--green)';
+    return `<tr>
+      <td style="font-family:monospace">${p.user_id}</td>
+      <td><span class="badge ${isFraud ? 'fraud' : 'legit'}">${isFraud ? 'FRAUD' : 'LEGIT'}</span></td>
+      <td>
+        <div class="prob-bar">
+          <div class="prob-fill" style="width:${pct}%;background:${barColor};max-width:80px"></div>
+          <span style="font-size:12px;color:var(--muted)">${pct}%</span>
+        </div>
+      </td>
+      <td style="color:${p.latency_ms > 50 ? 'var(--amber)' : 'var(--green)'}">${p.latency_ms}ms</td>
+      <td style="color:var(--muted);font-size:12px">${p.timestamp ? p.timestamp.split('T')[1].split('.')[0] : ''}</td>
+    </tr>`;
+  }).join('');
+}
+
+async function manualPredict() {
+  const userId = document.getElementById('user-input').value || 'user_0001';
+  try {
+    const res = await fetch(`${API}/predict`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ user_id: userId })
+    });
+    if (res.ok) fetchMetrics();
+  } catch (e) {
+    alert('API not reachable. Start the server with:\nuvicorn inference.api:app --reload');
+  }
+}
+
+function toggleAuto() {
+  autoRefresh = !autoRefresh;
+  document.getElementById('auto-btn').textContent = `Auto-refresh ${autoRefresh ? 'ON' : 'OFF'}`;
+  document.getElementById('auto-btn').classList.toggle('active', autoRefresh);
+  if (autoRefresh) startRefresh(); else clearInterval(refreshTimer);
+}
+
+function clearHistory() { allPredictions = []; updateDistChart(); }
+
+function startRefresh() {
+  refreshTimer = setInterval(async () => {
+    // Fire a random prediction to simulate live traffic
+    const users = ['user_0001','user_0007','user_0012','user_0031','user_0042'];
+    const uid = users[Math.floor(Math.random()*users.length)];
+    try {
+      await fetch(`${API}/predict`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ user_id: uid })
+      });
+    } catch {}
+    fetchMetrics();
+  }, 1500);
+}
+
+// Initial load
+fetchMetrics();
+startRefresh();
+</script>
+</body>
+</html>

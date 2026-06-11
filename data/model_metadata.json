@@ -1,0 +1,19 @@
+{
+  "feature_columns": [
+    "tx_count_5min",
+    "tx_amount_sum_5min",
+    "tx_amount_avg_5min",
+    "tx_amount_max_5min",
+    "unique_merchants_5min",
+    "tx_count_10min",
+    "tx_amount_sum_10min",
+    "tx_amount_avg_10min",
+    "tx_amount_max_10min",
+    "unique_merchants_10min",
+    "velocity_ratio_5_10"
+  ],
+  "model_type": "RandomForestClassifier",
+  "trained_at": "2026-06-11T14:23:21",
+  "n_training_samples": 2000,
+  "fraud_rate": 0.073
+}
