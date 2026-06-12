@@ -13,7 +13,7 @@
     "velocity_ratio_5_10"
   ],
   "model_type": "RandomForestClassifier",
-  "trained_at": "2026-06-11T14:23:21",
+  "trained_at": "2026-06-12T14:44:02",
   "n_training_samples": 2000,
   "fraud_rate": 0.073
 }
